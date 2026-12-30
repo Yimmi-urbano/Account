@@ -1,5 +1,6 @@
 const User = require('../models/User');
 const BillingPayment = require('../models/BillingPayment');
+const BillingSettings = require('../models/BillingSettings');
 
 const isId = (value) => /^[a-f0-9]{24}$/i.test(value);
 const plain = (value) => value && (value.toObject ? value.toObject() : value);
@@ -22,8 +23,17 @@ const store = {
   },
 
   getBillingPayment: async (account, quoteId) => plain(await BillingPayment.findOne({ account, quoteId })),
-  pendingBillingPayments: async (account) => (await BillingPayment.find({ account, status: { $in: ['charging', 'charged'] } })).map(plain),
-  saveBillingPayment: async (quoteId, value) => { await BillingPayment.updateOne({ quoteId }, value, { upsert: true }); }
+  // Sin cobro confirmado, sin registro en el ERP o sin respuestas entregadas.
+  pendingBillingPayments: async (account) => (await BillingPayment.find({
+    account,
+    $or: [{ status: { $in: ['charging', 'charged'] } }, { kind: 'answers', status: 'registered', deliveredAt: null }]
+  })).map(plain),
+  saveBillingPayment: async (account, quoteId, value) => { await BillingPayment.updateOne({ account, quoteId }, value, { upsert: true }); },
+  listPurchases: async (account) => (await BillingPayment.find({ account, kind: 'answers', status: { $in: ['charged', 'registered'] } })
+    .sort({ createdAt: -1 }).limit(100)).map(plain),
+
+  getPackages: async () => plain(await BillingSettings.findOne({ key: 'default' }))?.packages || [],
+  savePackages: async (packages) => { await BillingSettings.updateOne({ key: 'default' }, { packages }, { upsert: true }); }
 };
 
 module.exports = { store };
