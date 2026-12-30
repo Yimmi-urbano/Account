@@ -23,6 +23,8 @@ const contractView = ({ contract, schedule }) => ({
         status: item.status,
         label: item.timingLabel || null,
         late: item.timingStatus === 'overdue',
+        // Ya toca pagarla: hoy, en plazo de gracia o vencida.
+        due: ['due_today', 'in_grace', 'overdue'].includes(item.timingStatus),
         chargeId: item.chargeId || null,
         payable: ['active', 'expired'].includes(contract.status) && PAYABLE.includes(item.status) && !(item.paidAmount > 0),
     })),
