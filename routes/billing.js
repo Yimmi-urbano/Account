@@ -1,0 +1,69 @@
+const express = require('express');
+const { createRequireUser } = require('../middleware/requireUser');
+const { createPlatformAuth } = require('../middleware/platformAuth');
+const { createBilling } = require('../services/billing');
+const { createCulqi, environmentOf } = require('../services/culqi');
+const { createErp } = require('../services/erp');
+
+const clean = (value, max) => String(value ?? '').trim().slice(0, max);
+const invalid = (message) => Object.assign(new Error(message), { statusCode: 400 });
+
+function readProfile(body) {
+  const profile = {
+    tipoDoc: body.tipoDoc === '1' ? '1' : '6',
+    numDoc: clean(body.numDoc, 11),
+    razonSocial: clean(body.razonSocial, 200),
+    direccion: clean(body.direccion, 250),
+    email: clean(body.email, 120).toLowerCase()
+  };
+  if (!new RegExp(profile.tipoDoc === '6' ? '^\\d{11}$' : '^\\d{8}$').test(profile.numDoc)) throw invalid(profile.tipoDoc === '6' ? 'El RUC tiene 11 dígitos.' : 'El DNI tiene 8 dígitos.');
+  if (!profile.razonSocial) throw invalid('Escribe el nombre o razón social.');
+  if (profile.email && !/^[^@\s]+@[^@\s]+$/.test(profile.email)) throw invalid('El correo no es válido.');
+  return profile;
+}
+
+function billingRouter({ store = require('../services/store').store, fetcher = fetch, env = process.env } = {}) {
+  const culqiKeys = async () => {
+    const publicKey = env.CULQI_PUBLIC_KEY;
+    const secretKey = env.CULQI_SECRET_KEY;
+    return environmentOf(publicKey, secretKey) ? { publicKey, secretKey } : null;
+  };
+  const erp = createErp({ url: () => env.ERP_API_URL, key: () => env.ERP_INTEGRATION_KEY, fetcher });
+  const billing = createBilling({ store, erp, culqi: createCulqi({ fetcher }), culqiKeys });
+
+  const user = createRequireUser({ store, secret: env.JWT_SECRET });
+  const platform = createPlatformAuth({ adminKey: env.PLATFORM_ADMIN_KEY });
+  const handle = (action) => async (req, res) => {
+    try {
+      await action(req, res);
+    } catch (error) {
+      if (!error.statusCode) console.error('Facturación:', error.message);
+      res.status(error.statusCode || 500).json({ status: false, message: error.statusCode ? error.message : 'No fue posible completar la operación.' });
+    }
+  };
+  const reply = (action) => handle(async (req, res) => res.json({ status: true, data: await action(req) }));
+  const router = express.Router();
+
+  router.get('/profile', user, reply((req) => store.getProfile(req.account)));
+  router.put('/profile', user, reply(async (req) => {
+    const profile = readProfile(req.body || {});
+    await store.saveProfile(req.account, profile);
+    return profile;
+  }));
+
+  router.get('/billing', user, reply((req) => billing.summary(req.account)));
+  router.get('/billing/documents/:chargeId', user, handle(async (req, res) => {
+    const pdf = await billing.document(req.account, req.params.chargeId);
+    res.type('application/pdf').send(pdf);
+  }));
+  // /bill prepara el cobro de las cuotas elegidas; /bill/pay recibe el token de Culqi.
+  router.post('/bill', user, reply((req) => billing.quote(req.account, req.body || {})));
+  router.post('/bill/pay', user, reply((req) => billing.pay(req.account, req.body || {})));
+
+  router.get('/admin/billing/customers', platform, reply((req) => billing.customers(clean(req.query.search, 80))));
+  router.get('/admin/billing/account', platform, reply((req) => billing.account(clean(req.query.email, 120))));
+  router.put('/admin/billing/account', platform, reply((req) => billing.link(clean(req.body?.email, 120), req.body || {})));
+  return router;
+}
+
+module.exports = { billingRouter };

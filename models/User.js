@@ -13,6 +13,23 @@ const ComponentsSchema = new mongoose.Schema({
 });
 
 
+// Lo completa el propio usuario.
+const BillingProfileSchema = new mongoose.Schema({
+  tipoDoc: String,
+  numDoc: String,
+  razonSocial: String,
+  direccion: String,
+  email: String
+}, { _id: false });
+
+// Cliente del ERP cuyo contrato se le cobra. Solo lo asigna la plataforma:
+// si saliera del RUC que escribe el usuario, podría ver contratos ajenos.
+const ErpCustomerSchema = new mongoose.Schema({
+  customerId: String,
+  name: String,
+  numDoc: String
+}, { _id: false });
+
 const UserSchema = new mongoose.Schema({
   email: { type: String, required: true, unique: true },
   password: { type: String, required: true },
@@ -20,7 +37,9 @@ const UserSchema = new mongoose.Schema({
   condition: { type: ConditionSchema, required: false },
   components: { type: [ComponentsSchema], required: false },
   date_register: { type: String, required: false },
-  last_time: { type: String, required: false }
+  last_time: { type: String, required: false },
+  billingProfile: { type: BillingProfileSchema, required: false },
+  erpCustomer: { type: ErpCustomerSchema, required: false }
 });
 
 UserSchema.pre('save', async function(next) {

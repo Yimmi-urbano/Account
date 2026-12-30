@@ -6,6 +6,7 @@ const jwt = require('jsonwebtoken');
 const cors = require('cors');
 const User = require('./models/User');
 const validateEmail = require('./middleware/validateEmail');
+const { billingRouter } = require('./routes/billing');
 
 dotenv.config();
 
@@ -151,6 +152,9 @@ app.put('/api/update-condition/:id', async (req, res) => {
     res.status(400).json({ message: 'Error al actualizar el usuario' });
   }
 });
+
+// Perfil de facturación, plan y pagos
+app.use('/api', billingRouter());
 
 const PORT = process.env.PORT || 3200;
 app.listen(PORT, () => console.log(`Servidor de autenticación corriendo en el puerto ${PORT}`));
