@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const BillingPayment = require('../models/BillingPayment');
 const BillingSettings = require('../models/BillingSettings');
@@ -13,10 +14,23 @@ const store = {
 
   getBillingLink: async (id) => plain((await User.findById(id).select('erpCustomer'))?.erpCustomer) || null,
 
+  getDomainOwner: async (domain) => {
+    const found = await mongoose.connection.db.collection('domains').findOne({ domain: String(domain) });
+    const id = String(found?.userID || '');
+    return isId(id) ? id : null;
+  },
+  async getSuspensionData(id) {
+    const user = await User.findById(id).select('erpCustomer suspensionExemption');
+    return { customer: plain(user?.erpCustomer) || null, exemption: user?.suspensionExemption || null };
+  },
+  async saveExemption(email, reason) {
+    await User.updateOne({ email: String(email) }, reason ? { suspensionExemption: reason } : { $unset: { suspensionExemption: 1 } });
+  },
+
   /** La cuenta que ve la plataforma al buscarla por correo. */
   async findAccount(email) {
-    const user = await byEmail(email).select('email billingProfile erpCustomer');
-    return user && { email: user.email, profile: plain(user.billingProfile) || null, customer: plain(user.erpCustomer) || null };
+    const user = await byEmail(email).select('email billingProfile erpCustomer suspensionExemption');
+    return user && { email: user.email, profile: plain(user.billingProfile) || null, customer: plain(user.erpCustomer) || null, exemption: user.suspensionExemption || null };
   },
   async saveCustomer(email, customer) {
     await User.updateOne({ email: String(email) }, customer ? { erpCustomer: customer } : { $unset: { erpCustomer: 1 } });
