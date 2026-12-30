@@ -39,7 +39,9 @@ const UserSchema = new mongoose.Schema({
   date_register: { type: String, required: false },
   last_time: { type: String, required: false },
   billingProfile: { type: BillingProfileSchema, required: false },
-  erpCustomer: { type: ErpCustomerSchema, required: false }
+  erpCustomer: { type: ErpCustomerSchema, required: false },
+  // Motivo por el que su catálogo nunca se suspende (gratuito, de por vida, acuerdo). Solo la plataforma.
+  suspensionExemption: { type: String, required: false }
 });
 
 UserSchema.pre('save', async function(next) {
