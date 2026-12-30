@@ -36,12 +36,16 @@ function createErp({ url, key, fetcher = fetch }) {
         statement: (customerId) => call(customer(customerId)),
         quote: (customerId, contractId, body) => call(`${customer(customerId)}/contracts/${encodeURIComponent(contractId)}/quote`, body),
         register: (customerId, body) => call(`${customer(customerId)}/payments`, body),
-        async document(customerId, chargeId) {
-            const response = await send(`${customer(customerId)}/charges/${encodeURIComponent(chargeId)}/pdf`);
+        sale: (body) => call('/sales', body),
+        saleDocument: (invoiceId) => pdf(`/sales/${encodeURIComponent(invoiceId)}/pdf`),
+        document: (customerId, chargeId) => pdf(`${customer(customerId)}/charges/${encodeURIComponent(chargeId)}/pdf`),
+    };
+
+    async function pdf(path) {
+            const response = await send(path);
             if (!response.ok) throw fail('Ese comprobante todavía no está disponible.', 404);
             return Buffer.from(await response.arrayBuffer());
-        },
-    };
+    }
 }
 
 module.exports = { createErp };

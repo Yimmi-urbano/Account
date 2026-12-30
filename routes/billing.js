@@ -4,6 +4,8 @@ const { createPlatformAuth } = require('../middleware/platformAuth');
 const { createBilling } = require('../services/billing');
 const { createCulqi, environmentOf } = require('../services/culqi');
 const { createErp } = require('../services/erp');
+const { createChatbot, createDomains, createGrants } = require('../services/chatbot');
+const { DEFAULT_PACKAGES, cleanPackages } = require('../services/packages');
 
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
 const invalid = (message) => Object.assign(new Error(message), { statusCode: 400 });
@@ -29,7 +31,14 @@ function billingRouter({ store = require('../services/store').store, fetcher = f
     return environmentOf(publicKey, secretKey) ? { publicKey, secretKey } : null;
   };
   const erp = createErp({ url: () => env.ERP_API_URL, key: () => env.ERP_INTEGRATION_KEY, fetcher });
-  const billing = createBilling({ store, erp, culqi: createCulqi({ fetcher }), culqiKeys });
+  const packages = async () => {
+    const saved = await store.getPackages();
+    return saved.length ? saved : DEFAULT_PACKAGES;
+  };
+  const grants = createGrants({ secret: () => env.JWT_SECRET });
+  const chatbot = createChatbot({ url: () => env.CHATBOT_API_URL || 'https://api-chatbot.creceidea.pe/api/chatbot', grants, fetcher });
+  const ownsDomain = createDomains({ url: () => env.DOMAINS_API_URL || 'https://api-domain.creceidea.pe/domains/my/domain', fetcher });
+  const billing = createBilling({ store, erp, culqi: createCulqi({ fetcher }), culqiKeys, chatbot, packages });
 
   const user = createRequireUser({ store, secret: env.JWT_SECRET });
   const platform = createPlatformAuth({ adminKey: env.PLATFORM_ADMIN_KEY });
@@ -59,6 +68,27 @@ function billingRouter({ store = require('../services/store').store, fetcher = f
   // /bill prepara el cobro de las cuotas elegidas; /bill/pay recibe el token de Culqi.
   router.post('/bill', user, reply((req) => billing.quote(req.account, req.body || {})));
   router.post('/bill/pay', user, reply((req) => billing.pay(req.account, req.body || {})));
+
+  // Paquetes de respuestas del chatbot.
+  router.get('/chatbot/packages', user, reply((req) => billing.offer(req.account)));
+  router.post('/chatbot/purchase', user, reply(async (req) => {
+    const domain = clean(req.body?.domain, 120).toLowerCase();
+    await ownsDomain(req.headers.authorization, domain);
+    return billing.buy(req.account, domain, req.body || {});
+  }));
+  router.get('/billing/purchases/:id/pdf', user, handle(async (req, res) => {
+    res.type('application/pdf').send(await billing.purchaseDocument(req.account, req.params.id));
+  }));
+  // El chatbot confirma aquí que el permiso que recibió lo firmó este servicio.
+  router.post('/billing/grants/verify', reply(async (req) => grants.read(req.body?.token)));
+
+  router.get('/admin/billing/packages', platform, reply(() => packages()));
+  router.put('/admin/billing/packages', platform, reply(async (req) => {
+    const list = cleanPackages(req.body?.packages);
+    if (!list) throw invalid('Revisa los planes: de 1 a 6, cantidades distintas y precio desde S/ 3.');
+    await store.savePackages(list);
+    return list;
+  }));
 
   router.get('/admin/billing/customers', platform, reply((req) => billing.customers(clean(req.query.search, 80))));
   router.get('/admin/billing/account', platform, reply((req) => billing.account(clean(req.query.email, 120))));
