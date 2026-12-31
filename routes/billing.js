@@ -6,6 +6,7 @@ const { createCulqi, environmentOf } = require('../services/culqi');
 const { createErp } = require('../services/erp');
 const { createChatbot, createDomains, createGrants } = require('../services/chatbot');
 const { createSuspension } = require('../services/suspension');
+const { createStores } = require('../services/stores');
 const { DEFAULT_PACKAGES, cleanPackages } = require('../services/packages');
 
 const clean = (value, max) => String(value ?? '').trim().slice(0, max);
@@ -42,6 +43,7 @@ function billingRouter({ store = require('../services/store').store, fetcher = f
   const billing = createBilling({ store, erp, culqi: createCulqi({ fetcher }), culqiKeys, chatbot, packages });
 
   const suspension = createSuspension({ store, erp });
+  const stores = createStores({ store, erp, billing, suspension });
   const user = createRequireUser({ store, secret: env.JWT_SECRET });
   const platform = createPlatformAuth({ adminKey: env.PLATFORM_ADMIN_KEY });
   const handle = (action) => async (req, res) => {
@@ -71,12 +73,17 @@ function billingRouter({ store = require('../services/store').store, fetcher = f
   router.post('/bill', user, reply((req) => billing.quote(req.account, req.body || {})));
   router.post('/bill/pay', user, reply(async (req) => {
     const result = await billing.pay(req.account, req.body || {});
-    suspension.forget();
+    await suspension.refresh();
     return result;
   }));
 
-  // Lo consulta el catálogo público: solo dice si está suspendido, nunca el motivo ni la deuda.
-  router.get('/store-status', reply(async (req) => ({ suspended: await suspension.suspended(clean(req.query.domain, 120).toLowerCase()) })));
+  // Solo dice si la tienda está suspendida, nunca el motivo ni la deuda.
+  router.get('/store-status', reply(async (req) => ({ suspended: (await store.getStore(clean(req.query.domain, 120).toLowerCase()))?.status === 'suspended' })));
+  // La llama una tarea programada: los días de atraso pasan sin que nadie avise.
+  router.get('/suspension/sync', reply(async () => {
+    const { checked, changed } = await suspension.syncIfStale();
+    return { checked, changed: changed.length };
+  }));
 
   // Paquetes de respuestas del chatbot.
   router.get('/chatbot/packages', user, reply((req) => billing.offer(req.account)));
@@ -100,19 +107,10 @@ function billingRouter({ store = require('../services/store').store, fetcher = f
   }));
 
   router.get('/admin/billing/customers', platform, reply((req) => billing.customers(clean(req.query.search, 80))));
-  router.get('/admin/billing/account', platform, reply((req) => billing.account(clean(req.query.email, 120))));
-  router.put('/admin/billing/account', platform, reply(async (req) => {
-    const result = await billing.link(clean(req.body?.email, 120), req.body || {});
-    suspension.forget();
-    return result;
-  }));
-  router.put('/admin/billing/exemption', platform, reply(async (req) => {
-    const email = clean(req.body?.email, 120);
-    if (!await store.findAccount(email)) throw invalid('No hay una cuenta con ese correo.');
-    await store.saveExemption(email, clean(req.body?.reason, 200));
-    suspension.forget();
-    return store.findAccount(email);
-  }));
+  router.get('/admin/billing/account', platform, reply((req) => stores.account(clean(req.query.email, 120))));
+  router.put('/admin/billing/account', platform, reply((req) => stores.link(clean(req.body?.email, 120), req.body || {})));
+  router.put('/admin/billing/store', platform, reply((req) => stores.assign(clean(req.body?.email, 120), clean(req.body?.domain, 120).toLowerCase(), clean(req.body?.contractId, 40))));
+  router.put('/admin/billing/exemption', platform, reply((req) => stores.exempt(clean(req.body?.email, 120), clean(req.body?.reason, 200))));
   return router;
 }
 

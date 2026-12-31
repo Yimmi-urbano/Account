@@ -1,54 +1,47 @@
-// Decide si el catálogo de una tienda se muestra "en mantenimiento" por falta de pago.
-// Solo se suspende con certeza: ante cualquier duda o error la tienda sigue visible.
+// Estado de cada tienda (domains.status). El ERP dice en una sola consulta qué contratos están
+// morosos; aquí se cruza con las tiendas y solo se escriben las que cambian.
+// Solo se suspende con certeza: si el ERP falla no se toca nada.
 const DAYS = 5;
 const FRESH_MS = 5 * 60_000;
-const DAY_MS = 86_400_000;
-
-// Días calendario en Lima.
-const day = (value) => Math.floor((new Date(value).getTime() - 5 * 3_600_000) / DAY_MS);
-
-/** Una cuota sin pagar con más de `days` días vencida, en un contrato aceptado. */
-function isOverdue(statement, now, days = DAYS) {
-    return (statement?.contracts || [])
-        .filter(({ contract }) => ['active', 'expired'].includes(contract.status))
-        .some(({ schedule }) => (schedule || []).some((item) =>
-            !['paid', 'cancelled'].includes(item.status)
-            && Number(item.balance ?? item.total) > 0
-            && day(now) - day(item.dueDate) > days));
-}
 
 function createSuspension({ store, erp, now = () => new Date() }) {
-    const cache = new Map();
+    let queue = Promise.resolve();
+    let last = 0;
 
-    async function check(domain) {
-        const account = await store.getDomainOwner(domain);
-        if (!account) return false;
-        // Sin contrato asignado (clientes antiguos) o exonerada por decisión comercial.
-        const { customer, exemption } = await store.getSuspensionData(account);
-        if (!customer || exemption) return false;
-        // Ya pagó y solo falta registrarlo en el ERP.
-        const open = await store.pendingBillingPayments(account);
-        if (open.some((payment) => payment.kind !== 'answers' && payment.status === 'charged')) return false;
-        return isOverdue(await erp.statement(customer.customerId), now());
+    async function run() {
+        await store.assignBusinesses();
+        if (!erp.isConfigured()) return { checked: false, changed: [] };
+        const overdue = new Set((await erp.overdue(DAYS)).contractIds);
+        const [stores, exempt, charged] = await Promise.all([
+            store.listBilledStores(),
+            store.exemptBusinesses(),
+            // Ya pagó y solo falta registrarlo en el ERP.
+            store.accountsWithChargedInstallments(),
+        ]);
+        const changed = stores.map((item) => {
+            const suspend = Boolean(item.contractId) && overdue.has(item.contractId)
+                && !exempt.includes(item.businessId) && !charged.includes(item.userID);
+            return { domain: item.domain, status: suspend ? 'suspended' : 'active', previous: item.status || 'active' };
+        }).filter((item) => item.status !== item.previous);
+        if (changed.length) await store.saveStatuses(changed, now());
+        last = now().getTime();
+        return { checked: true, changed: changed.map(({ domain, status }) => ({ domain, status })) };
     }
 
+    /** Una pasada tras otra: un cambio hecho mientras corre otra no se pierde. */
+    const sync = () => {
+        const next = queue.then(run);
+        queue = next.catch(() => {});
+        return next;
+    };
+
     return {
-        async suspended(domain) {
-            const found = cache.get(domain);
-            if (found && now().getTime() - found.at < FRESH_MS) return found.value;
-            let value = false;
-            try {
-                value = erp.isConfigured() && await check(domain);
-            } catch (error) {
-                console.error('Suspensión:', domain, error.message);
-            }
-            if (cache.size > 5000) cache.clear();
-            cache.set(domain, { value, at: now().getTime() });
-            return value;
-        },
-        /** Tras un pago o un cambio de la plataforma se vuelve a consultar. */
-        forget: () => cache.clear(),
+        sync,
+        /** Para la tarea programada: no repite el trabajo si ya se hizo hace poco. */
+        syncIfStale: async () => (now().getTime() - last < FRESH_MS ? { checked: false, changed: [] } : sync()),
+        /** Tras un pago o un cambio de la plataforma; un fallo no rompe esa operación. */
+        refresh: () => sync().catch((error) => console.error('Suspensión:', error.message)),
     };
 }
 
-module.exports = { createSuspension, isOverdue, DAYS };
+module.exports = { createSuspension, DAYS };
