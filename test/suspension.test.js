@@ -17,7 +17,7 @@ const setup = ({ stores, overdue = ['c1'], exempt = [], charged = [], erpFails =
     });
     return { suspension, saved, calls: () => calls };
 };
-const shop = (domain, contractId, over = {}) => ({ domain, contractId, businessId: `b-${domain}`, userID: `u-${domain}`, ...over });
+const shop = (domain, contractId, over = {}) => ({ domain, contractId, businessId: { toString: () => `b-${domain}` }, userID: `u-${domain}`, ...over });
 
 test('con una sola consulta suspende la morosa y reactiva la que pagó, sin tocar el resto', async () => {
     const { suspension, saved, calls } = setup({

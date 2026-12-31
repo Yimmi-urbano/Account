@@ -20,7 +20,7 @@ function createSuspension({ store, erp, now = () => new Date() }) {
         ]);
         const changed = stores.map((item) => {
             const suspend = Boolean(item.contractId) && overdue.has(item.contractId)
-                && !exempt.includes(item.businessId) && !charged.includes(item.userID);
+                && !exempt.includes(String(item.businessId)) && !charged.includes(item.userID);
             return { domain: item.domain, status: suspend ? 'suspended' : 'active', previous: item.status || 'active' };
         }).filter((item) => item.status !== item.previous);
         if (changed.length) await store.saveStatuses(changed, now());

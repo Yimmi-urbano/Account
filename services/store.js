@@ -40,7 +40,7 @@ const store = {
         ]);
         business = await Business.create({ ownerId: item.userID, name: user?.billingProfile?.razonSocial || config?.title || item.domain });
       }
-      await domains().updateOne({ _id: item._id }, { $set: { businessId: String(business._id) } });
+      await domains().updateOne({ _id: item._id }, { $set: { businessId: business._id } });
     }
   },
   listBusinessesOf: async (ownerId) => (await Business.find({ ownerId: String(ownerId) })).map(plain),
