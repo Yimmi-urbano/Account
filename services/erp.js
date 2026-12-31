@@ -34,6 +34,7 @@ function createErp({ url, key, fetcher = fetch }) {
         isConfigured,
         customers: (search) => call(`/customers?search=${encodeURIComponent(search)}`),
         statement: (customerId) => call(customer(customerId)),
+        overdue: (days) => call(`/overdue?days=${days}`),
         quote: (customerId, contractId, body) => call(`${customer(customerId)}/contracts/${encodeURIComponent(contractId)}/quote`, body),
         register: (customerId, body) => call(`${customer(customerId)}/payments`, body),
         sale: (body) => call('/sales', body),

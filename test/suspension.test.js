@@ -1,27 +1,43 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { createSuspension, isOverdue } = require('../services/suspension');
+const { createSuspension } = require('../services/suspension');
 
-const now = new Date('2026-12-30T17:00:00Z');
-const statement = (dueDate, over = {}, status = 'active') => ({ contracts: [{ contract: { status }, schedule: [{ status: 'planned', total: 25, balance: 25, dueDate, ...over }] }] });
+const setup = ({ stores, overdue = ['c1'], exempt = [], charged = [], erpFails = false }) => {
+    const saved = [];
+    let calls = 0;
+    const suspension = createSuspension({
+        store: {
+            assignBusinesses: async () => {},
+            listBilledStores: async () => stores,
+            exemptBusinesses: async () => exempt,
+            accountsWithChargedInstallments: async () => charged,
+            saveStatuses: async (changes) => saved.push(...changes.map((item) => `${item.domain}:${item.status}`)),
+        },
+        erp: { isConfigured: () => true, overdue: async () => { calls += 1; if (erpFails) throw new Error('caído'); return { contractIds: overdue }; } },
+    });
+    return { suspension, saved, calls: () => calls };
+};
+const shop = (domain, contractId, over = {}) => ({ domain, contractId, businessId: `b-${domain}`, userID: `u-${domain}`, ...over });
 
-test('suspende solo pasados 5 días de una cuota sin pagar en un contrato aceptado', () => {
-    assert.strictEqual(isOverdue(statement('2026-12-25T12:00:00Z'), now), false);
-    assert.strictEqual(isOverdue(statement('2026-12-24T12:00:00Z'), now), true);
-    assert.strictEqual(isOverdue(statement('2026-11-30T12:00:00Z', { status: 'paid', balance: 0 }), now), false);
-    assert.strictEqual(isOverdue(statement('2026-11-30T12:00:00Z', {}, 'sent'), now), false);
+test('con una sola consulta suspende la morosa y reactiva la que pagó, sin tocar el resto', async () => {
+    const { suspension, saved, calls } = setup({
+        stores: [shop('debe.pe', 'c1'), shop('aldia.pe', 'c2'), shop('pago.pe', 'c3', { status: 'suspended' }), shop('sincontrato.pe', null, { status: 'suspended' })],
+    });
+    await suspension.sync();
+    assert.deepStrictEqual(saved, ['debe.pe:suspended', 'pago.pe:active', 'sincontrato.pe:active']);
+    assert.strictEqual(calls(), 1);
+    await suspension.syncIfStale();
+    assert.strictEqual(calls(), 1);
 });
 
-test('nunca suspende sin contrato, exonerada, con el cobro en trámite o si el ERP falla', async () => {
-    const run = async ({ customer = { customerId: 'c' }, exemption = null, open = [], erpFails = false }) => createSuspension({
-        now: () => now,
-        store: { getDomainOwner: async () => 'u', getSuspensionData: async () => ({ customer, exemption }), pendingBillingPayments: async () => open },
-        erp: { isConfigured: () => true, statement: async () => { if (erpFails) throw new Error('caído'); return statement('2026-11-30T12:00:00Z'); } },
-    }).suspended('demo.pe');
-
-    assert.strictEqual(await run({}), true);
-    assert.strictEqual(await run({ customer: null }), false);
-    assert.strictEqual(await run({ exemption: 'De por vida' }), false);
-    assert.strictEqual(await run({ open: [{ status: 'charged' }] }), false);
-    assert.strictEqual(await run({ erpFails: true }), false);
+test('no suspende exonerada ni con el cobro en trámite, y si el ERP falla no toca nada', async () => {
+    for (const options of [{ exempt: ['b-debe.pe'] }, { charged: ['u-debe.pe'] }]) {
+        const { suspension, saved } = setup({ stores: [shop('debe.pe', 'c1')], ...options });
+        await suspension.sync();
+        assert.deepStrictEqual(saved, []);
+    }
+    const broken = setup({ stores: [shop('debe.pe', 'c1', { status: 'suspended' })], erpFails: true });
+    await assert.rejects(broken.suspension.sync());
+    await broken.suspension.refresh();
+    assert.deepStrictEqual(broken.saved, []);
 });
